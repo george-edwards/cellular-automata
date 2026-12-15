@@ -116,8 +116,7 @@ pub struct Ca3d {
     tick: u64,
     // scratch buffers for `step`, kept to avoid reallocating every tick
     next: Vec<u8>,
-    sum_a: Vec<u8>,
-    sum_b: Vec<u8>,
+    counts: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -144,8 +143,7 @@ impl Ca3d {
             prev_feed: Vec::new(),
             tick: 0,
             next: vec![0; n],
-            sum_a: vec![0; n],
-            sum_b: vec![0; n],
+            counts: vec![0; n],
         }
     }
 
@@ -176,8 +174,7 @@ impl Ca3d {
         self.cells = cells;
         (self.nx, self.ny, self.nz) = (nx, ny, nz);
         self.next = vec![0; n];
-        self.sum_a = vec![0; n];
-        self.sum_b = vec![0; n];
+        self.counts = vec![0; n];
     }
 
     pub fn set_preset(&mut self, preset: Preset3d) {
@@ -193,26 +190,23 @@ impl Ca3d {
     pub fn step(&mut self, feed: &[u8]) {
         let p = self.preset;
         self.count_all(p.nbhd);
-        let counts = &self.sum_b;
-        for (i, (&v, out)) in self.cells.iter().zip(self.next.iter_mut()).enumerate() {
-            *out = if v > 1 {
-                // refractory: keep fading regardless of neighbours
-                let nv = v + 1;
-                if nv >= p.states { 0 } else { nv }
-            } else {
-                let n = counts[i] as u32;
-                if v == 1 {
-                    if p.survival >> n & 1 == 1 {
-                        1
-                    } else if p.states == 2 {
-                        0
-                    } else {
-                        2
-                    }
-                } else {
-                    u8::from(p.birth >> n & 1 == 1)
-                }
-            };
+        // Most of the volume is empty. Skip eight cells at once when no
+        // neighbour can cause a birth. Handle the final short block normally.
+        for ((cells, counts), next) in self.cells.chunks(8)
+            .zip(self.counts.chunks(8)).zip(self.next.chunks_mut(8))
+        {
+            if p.birth & 1 == 0 && cells == [0; 8] && counts == [0; 8] {
+                next.fill(0);
+                continue;
+            }
+            for ((&v, &n), out) in cells.iter().zip(counts).zip(next) {
+                *out = match v {
+                    0 => ((p.birth >> n) & 1) as u8,
+                    1 if (p.survival >> n) & 1 != 0 => 1,
+                    _ if v + 1 < p.states => v + 1,
+                    _ => 0,
+                };
+            }
         }
         std::mem::swap(&mut self.cells, &mut self.next);
         self.tick += 1;
@@ -224,55 +218,51 @@ impl Ca3d {
         self.inject(feed);
     }
 
-    /// Live-neighbour count for every cell, left in `sum_b`. Moore uses
-    /// running sums along X, then Z, then Y (a 3×3×3 box sum, minus the cell
-    /// itself), which is far cheaper than visiting 26 neighbours per cell.
+    /// Scatter contributions from live cells. Even with long trails, only
+    /// a small fraction of the volume is alive in the cascade's presets.
     fn count_all(&mut self, nbhd: Neighborhood) {
-        let live = |v: u8| u8::from(v == 1);
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         let idx = |x: usize, y: usize, z: usize| x + z * nx + y * nx * nz;
-        let (cells, a, b) = (&self.cells, &mut self.sum_a, &mut self.sum_b);
+        let (cells, b) = (&self.cells, &mut self.counts);
         match nbhd {
             Neighborhood::Moore => {
-                // X: a = live[x-1] + live[x] + live[x+1]
-                for row in 0..ny * nz {
-                    let r = row * nx;
-                    for x in 0..nx {
-                        let mut s = live(cells[r + x]);
-                        if x > 0 { s += live(cells[r + x - 1]); }
-                        if x + 1 < nx { s += live(cells[r + x + 1]); }
-                        a[r + x] = s;
+                b.fill(0);
+                for (block, group) in cells.chunks(8).enumerate() {
+                    if group == [0; 8] {
+                        continue;
                     }
-                }
-                // Z: b = a[z-1] + a[z] + a[z+1]
-                for y in 0..ny {
-                    for z in 0..nz {
-                        let r = idx(0, y, z);
-                        for x in 0..nx {
-                            let mut s = a[r + x];
-                            if z > 0 { s += a[r + x - nx]; }
-                            if z + 1 < nz { s += a[r + x + nx]; }
-                            b[r + x] = s;
+                    for (offset, &state) in group.iter().enumerate() {
+                        if state != 1 {
+                            continue;
                         }
+                        let i = block * 8 + offset;
+                        let (x, y, z) = (i % nx, i / (nx * nz), i / nx % nz);
+                        let left = x.saturating_sub(1);
+                        let right = (x + 2).min(nx);
+                        for yy in y.saturating_sub(1)..(y + 2).min(ny) {
+                            for zz in z.saturating_sub(1)..(z + 2).min(nz) {
+                                let row = idx(0, yy, zz);
+                                let counts = &mut b[row + left..row + right];
+                                if let [l, c, r] = counts {
+                                    *l += 1;
+                                    *c += 1;
+                                    *r += 1;
+                                } else {
+                                    for count in counts {
+                                        *count += 1;
+                                    }
+                                }
+                            }
+                        }
+                        b[i] -= 1; // exclude the centre
                     }
                 }
-                // Y: a = b[y-1] + b[y] + b[y+1], then drop the cell itself
-                let layer = nx * nz;
-                for y in 0..ny {
-                    for i in y * layer..(y + 1) * layer {
-                        let mut s = b[i];
-                        if y > 0 { s += b[i - layer]; }
-                        if y + 1 < ny { s += b[i + layer]; }
-                        a[i] = s - live(cells[i]);
-                    }
-                }
-                std::mem::swap(a, b);
             }
             Neighborhood::VonNeumann => {
                 for y in 0..ny {
                     for z in 0..nz {
                         for x in 0..nx {
-                            let at = |x: usize, y: usize, z: usize| live(cells[idx(x, y, z)]);
+                            let at = |x: usize, y: usize, z: usize| u8::from(cells[idx(x, y, z)] == 1);
                             let mut n = 0;
                             if x > 0 { n += at(x - 1, y, z); }
                             if x + 1 < nx { n += at(x + 1, y, z); }
@@ -398,7 +388,7 @@ mod tests {
         // the default box, and a lopsided one to catch any mixed-up axes
         for (nbhd, (nx, ny, nz)) in [Neighborhood::Moore, Neighborhood::VonNeumann]
             .into_iter()
-            .flat_map(|n| [(n, (X3, Y3, Z3)), (n, (37, 11, 5))])
+            .flat_map(|n| [(n, (X3, Y3, Z3)), (n, (37, 11, 5)), (n, (1, 3, 3))])
         {
             let mut ca = Ca3d::with_size(PRESETS_3D[0], nx, ny, nz);
             for c in ca.cells.iter_mut() {
@@ -409,10 +399,43 @@ mod tests {
             for y in 0..ny {
                 for z in 0..nz {
                     for x in 0..nx {
-                        assert_eq!(ca.sum_b[ca.idx(x, y, z)] as u32, count_neighbors(&ca, x, y, z, nbhd),
+                        assert_eq!(ca.counts[ca.idx(x, y, z)] as u32, count_neighbors(&ca, x, y, z, nbhd),
                             "{nbhd:?} {nx}x{ny}x{nz} at ({x},{y},{z})");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_steps_match_reference() {
+        // Odd dimensions leave a partial block. Include a rule where empty
+        // space produces births, as well as fading cells and stale scratch.
+        for p in PRESETS_3D.iter().copied().chain([Preset3d {
+            birth: mask(&[0, 3]),
+            states: 2,
+            ..PRESETS_3D[0]
+        }]) {
+            let mut ca = Ca3d::with_size(Preset3d { rise: 0, ..p }, 13, 5, 7);
+            ca.next.fill(1);
+            for i in [0, 7, 8, 14, 90, 91, 92, 454] {
+                ca.cells[i] = 1;
+            }
+            for _ in 0..12 {
+                let mut expected = vec![0; ca.cells.len()];
+                for (i, out) in expected.iter_mut().enumerate() {
+                    let n = count_neighbors(&ca, i % 13, i / 91, i / 13 % 7, p.nbhd);
+                    let v = ca.cells[i];
+                    if v == 0 {
+                        *out = u8::from(p.birth & (1 << n) != 0);
+                    } else if v == 1 && p.survival & (1 << n) != 0 {
+                        *out = 1;
+                    } else {
+                        *out = (v + 1) % p.states;
+                    }
+                }
+                ca.step(&[]);
+                assert_eq!(ca.cells, expected);
             }
         }
     }

@@ -4,16 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Automata: 1D → 2D → 3D</title>
-  <meta name="description" content="Rule 30 feeds Conway's Game of Life, which seeds a 3D cellular automaton. Runs live in the browser on WebGPU, with explainers for each layer." />
+  <meta name="description" content="Rule 30 feeds Conway's Game of Life, which seeds a 3D cellular automaton. Runs live in the browser on WebGPU or WebGL 2, with explainers for each layer." />
   <meta name="theme-color" content="#04060d" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 3 3'%3E%3Cpath fill='%23c0392b' d='M1 0h1v1H1zM2 1h1v1H2zM0 2h3v1H0z'/%3E%3C/svg%3E" />
   <!-- Resolve the theme before first paint so the page never flashes the
-       wrong colours. The default is "original" (keep in step with DEFAULT_THEME
+       wrong colours. The default is "aurora" (keep in step with DEFAULT_THEME
        in main.js); "system" follows the OS light/dark setting. -->
   <script>
     (function () {
-      var pref = "original";
-      try { pref = localStorage.getItem("theme") || "original"; } catch (e) {}
+      var pref = "aurora";
+      try { pref = localStorage.getItem("theme") || "aurora"; } catch (e) {}
       var dark = matchMedia("(prefers-color-scheme: dark)").matches;
       document.documentElement.dataset.theme =
         pref === "system" ? (dark ? "blackboard" : "graph") : pref;
@@ -28,6 +28,10 @@
   <!-- Icons, after Lucide (ISC). Referenced with <svg><use href="#i-…"/></svg>. -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <defs>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M12 2 22 7.5v10L12 23 2 17.5v-10zM2 7.5 12 13l10-5.5M12 13v10M7 5l10 5.5v10M17 5 7 10.5v10M2 12.5 12 18l10-5.5"/></symbol>
+      <symbol id="i-life" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M9 2h6v6H9zM16 9h6v6h-6zM2 16h6v6H2zM9 16h6v6H9zM16 16h6v6h-6z"/></symbol>
+      <symbol id="i-rule" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M10 3h4v4h-4zM5 8h4v4H5zM10 8h4v4h-4zM15 8h4v4h-4zM0 13h4v4H0zM5 13h4v4H5zM20 13h4v4h-4zM0 18h4v4H0zM10 18h4v4h-4zM15 18h4v4h-4zM20 18h4v4h-4z"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h9m5 0h4"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
       <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 20 9 12l10-8z" fill="currentColor"/><path d="M5 19V5"/></symbol>
       <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3v18l14-9z" fill="currentColor"/></symbol>
       <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" fill="currentColor"/><rect x="14" y="4" width="4" height="16" fill="currentColor"/></symbol>
@@ -48,7 +52,9 @@
   <!-- 3D region: rule + camera controls, pinned to the top -->
   <div id="top-stack">
     <div id="cam-panel" class="collapsed">
-      <button id="cam-head" aria-expanded="false" aria-controls="cam-body">3D rule &amp; camera
+      <button id="cam-head" aria-expanded="false" aria-controls="cam-body" title="3D rule and camera settings">
+        <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+        <span id="rule-name"></span><span class="sr-only">3D rule and camera</span>
         <svg class="icon" id="cam-caret" aria-hidden="true"><use href="#i-chevron"/></svg></button>
       <div id="cam-body">
         <label class="preset">rule
@@ -64,19 +70,21 @@
         <label>field of view <span><output id="cam-fov-v"></output>°</span>
           <input id="cam-fov" type="range" min="20" max="90" step="1" /></label>
         <button id="cam-reset">Reset camera</button>
+        <p id="renderer-name"></p>
       </div>
     </div>
   </div>
 
-  <!-- global transport controls, pinned to the bottom -->
+  <!-- global transport controls, centred at the top -->
   <div id="controls" role="group" aria-label="Simulation controls">
     <button id="btn-back" title="Step back (←)" aria-label="Step back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
     <button id="btn-play" title="Pause (Space)" aria-label="Pause"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg></button>
     <button id="btn-fwd" title="Step forward (→)" aria-label="Step forward"><svg class="icon" aria-hidden="true"><use href="#i-fwd"/></svg></button>
     <button id="btn-reset" title="Restart from a single cell" aria-label="Restart from a single cell"><svg class="icon" aria-hidden="true"><use href="#i-restart"/></svg></button>
     <span class="sep"></span>
-    <label class="speed"><span class="speed-word">speed</span>
+    <label class="speed">
       <input id="speed" type="range" min="0" max="100" step="0.5" value="65.5" aria-label="Speed" />
+      <span id="speed-value"></span>
     </label>
     <span class="sep"></span>
     <div id="theme-wrap">
@@ -91,9 +99,18 @@
   <div id="handle2" class="handle" role="separator" aria-orientation="horizontal" tabindex="0"
        aria-label="Resize the Game of Life and Rule 30 bands" title="Drag, or focus and use ↑/↓, to resize"></div>
 
-  <button class="info-btn" id="info0" aria-label="About the 3D automaton"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span class="info-label">3D automaton</span></button>
-  <button class="info-btn" id="info1" aria-label="About the Game of Life"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span class="info-label">Game of Life</span></button>
-  <button class="info-btn" id="info2" aria-label="About Rule 30"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span class="info-label">Rule 30</span></button>
+  <button class="info-btn" id="info0" aria-label="About the 3D automaton">
+    <svg class="icon layer" aria-hidden="true"><use href="#i-volume"/></svg>
+    3D automaton
+    <svg class="icon info" aria-hidden="true"><use href="#i-info"/></svg></button>
+  <button class="info-btn" id="info1" aria-label="About the Game of Life">
+    <svg class="icon layer" aria-hidden="true"><use href="#i-life"/></svg>
+    Game of Life
+    <svg class="icon info" aria-hidden="true"><use href="#i-info"/></svg></button>
+  <button class="info-btn" id="info2" aria-label="About Rule 30">
+    <svg class="icon layer" aria-hidden="true"><use href="#i-rule"/></svg>
+    Rule 30
+    <svg class="icon info" aria-hidden="true"><use href="#i-info"/></svg></button>
 
   <dialog id="modal" aria-labelledby="modal-title">
     <button id="modal-close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -113,47 +130,18 @@
          <em>Graphics Feature Status</em>.</p>
       <div class="overlay-actions">
         <button id="warn-proceed">Proceed anyway</button>
+        <a id="warn-webgl" href="?renderer=webgl2">Use WebGL 2</a>
       </div>
     </div>
   </div>
 
   <div id="error" class="overlay hidden">
     <div class="overlay-box">
-      <h2>WebGPU not available</h2>
-      <p>This page draws with WebGPU, which this browser either lacks or has switched off.
-         Here's how to turn it on.</p>
-
-      <div class="gpu-help">
-        <h3>Chrome / Edge / Brave (Chromium)</h3>
-        <ul>
-          <li>Open <code>chrome://gpu</code> (or <code>edge://gpu</code>) and
-              check <em>WebGPU</em> under <em>Graphics Feature Status</em>.</li>
-          <li>Make sure hardware acceleration is on:
-              <em>Settings → System → Use graphics/hardware acceleration when
-              available</em>. If it's already on, scroll further down <code>chrome://gpu</code>
-              for the specific WebGPU error.</li>
-          <li>On Linux you may also need
-              <code>chrome://flags/#enable-unsafe-webgpu</code> and
-              <code>chrome://flags/#enable-vulkan</code>.</li>
-        </ul>
-
-        <h3>Firefox</h3>
-        <ul>
-          <li>Open <code>about:config</code> and set
-              <code>dom.webgpu.enabled</code> to <code>true</code>, then
-              restart.</li>
-          <li>Diagnostics are found at <code>about:support</code> under
-              <em>Graphics</em>.</li>
-        </ul>
-
-        <h3>Safari</h3>
-        <ul>
-          <li>WebGPU ships in Safari 18+. If off, enable it under
-              <em>Develop → Feature Flags → WebGPU</em>.</li>
-        </ul>
-      </div>
-
-      <p class="adapter-info" id="error-detail"></p>
+      <h2>Simulation unavailable</h2>
+      <p class="adapter-info" id="error-detail" role="alert"></p>
+      <p>This simulation needs WebGPU or WebGL 2. Check that hardware
+         acceleration is enabled in your browser, then reload the page.</p>
+      <div class="overlay-actions"><a href="?">Retry with automatic detection</a></div>
     </div>
   </div>
 

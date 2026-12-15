@@ -1,7 +1,7 @@
 //! Wasm entry point and JS-facing API. JS owns the DOM (buttons, drag
 //! handles, modal); this side owns simulation, history and rendering.
 use crate::layout::{dims_3d, framing_camera, Camera, View};
-use crate::render::{CubeInstance, Palette, RegionColors, Renderer};
+use crate::render::{Palette, RegionColors, Renderer};
 use crate::sim::{Cascade, Snapshot, PRESETS_3D};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -30,7 +30,8 @@ struct App {
     b2_frac: f64, // boundary between Life and Rule 30
     preset_idx: usize,
     dirty: bool,
-    instances: Vec<CubeInstance>,
+    redraw: bool,
+    pixels: Vec<u8>,
 }
 
 thread_local! {
@@ -65,53 +66,27 @@ impl App {
         }
     }
 
-    fn upload(&mut self) {
+    fn upload_grids(&mut self) {
         // Rule 30: render history rows anchored to the bottom of the region.
         let r30 = &self.cascade.rule30;
         let (w, rows) = (r30.width, r30.rows);
-        let mut data = vec![0u8; w * rows];
+        self.pixels.clear();
+        self.pixels.resize(w * rows, 0);
         let n = r30.history.len().min(rows);
         for (i, row) in r30.history.iter().rev().take(n).enumerate() {
             // newest row at the very bottom
             let y = rows - 1 - i;
-            let dst = &mut data[y * w..(y + 1) * w];
+            let dst = &mut self.pixels[y * w..(y + 1) * w];
             for (d, &c) in dst.iter_mut().zip(row.iter()) {
                 *d = if c == 1 { 255 } else { 0 };
             }
         }
-        self.renderer.upload_rule30(w as u32, rows as u32, &data);
+        self.renderer.upload_rule30(w as u32, rows as u32, &self.pixels);
 
-        // Life: alive = 255, otherwise the fading trail value (< 240).
+        // Life already keeps the exact texture we need: 255 for live
+        // cells, 233 and below for trails. Shade the falloff in the shader.
         let gol = &self.cascade.gol;
-        let mut gdata = vec![0u8; gol.width * gol.rows];
-        for (i, d) in gdata.iter_mut().enumerate() {
-            *d = if gol.alive[i] == 1 {
-                255
-            } else {
-                (gol.trail[i] as u32 * 230 / 255) as u8
-            };
-        }
-        self.renderer.upload_gol(gol.width as u32, gol.rows as u32, &gdata);
-
-        // 3D instances
-        self.instances.clear();
-        let c3 = &self.cascade.ca3d;
-        let cells = &c3.cells;
-        for y in 0..c3.ny {
-            for z in 0..c3.nz {
-                let base = y * c3.nx * c3.nz + z * c3.nx;
-                for x in 0..c3.nx {
-                    let v = cells[base + x];
-                    if v != 0 {
-                        self.instances.push(CubeInstance {
-                            pos: [x as f32, y as f32, z as f32],
-                            state: v as f32,
-                        });
-                    }
-                }
-            }
-        }
-        self.renderer.upload_instances(&self.instances);
+        self.renderer.upload_gol(gol.width as u32, gol.rows as u32, &gol.trail);
         self.dirty = false;
     }
 
@@ -127,20 +102,23 @@ impl App {
                 self.acc -= tick_dt;
                 steps += 1;
             }
-            if steps == 4 {
+            if steps == 4 && self.acc >= tick_dt {
                 self.acc = 0.0; // can't keep up; don't spiral
             }
         }
+        // Camera and palette changes only need a draw, even when paused.
+        if !self.dirty && !self.redraw {
+            return;
+        }
         if self.dirty {
-            self.upload();
+            self.upload_grids();
         }
         let h_dev = self.css_h * self.dpr;
-        self.renderer.render(
+        self.redraw = !self.renderer.render(
             (self.b1_frac * h_dev) as f32,
             (self.b2_frac * h_dev) as f32,
             self.view.camera,
-            self.cascade.ca3d.preset.states,
-            (self.cascade.ca3d.nx, self.cascade.ca3d.ny, self.cascade.ca3d.nz),
+            &self.cascade.ca3d,
         );
     }
 
@@ -204,7 +182,8 @@ pub async fn start(canvas_id: String, css_w: f64, css_h: f64, dpr: f64) -> Resul
         b2_frac,
         preset_idx: 0,
         dirty: true,
-        instances: Vec::new(),
+        redraw: true,
+        pixels: Vec::new(),
     };
     app.apply_layout();
     app.view = View::new(app.default_camera());
@@ -283,6 +262,7 @@ pub fn reset() {
 #[wasm_bindgen]
 pub fn set_camera(azimuth: f64, elevation: f64, distance: f64, target_y: f64, fov: f64) {
     with_app(|a| {
+        a.redraw = true;
         a.view.camera = Camera {
             azimuth_deg: azimuth as f32,
             elevation_deg: elevation as f32,
@@ -371,7 +351,10 @@ pub fn set_palette(v: Vec<f32>) -> Result<(), JsValue> {
         cube_tint: rgb(32),
         cube_ambient: v[35],
     };
-    with_app(|a| a.renderer.set_palette(palette));
+    with_app(|a| {
+        a.renderer.set_palette(palette);
+        a.redraw = true;
+    });
     Ok(())
 }
 

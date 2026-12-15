@@ -1,4 +1,4 @@
-import init, * as wasm from "./pkg/cascade_ca.js";
+let wasm; // Only load the bindings for the selected renderer.
 
 const $ = (id) => document.getElementById(id);
 
@@ -20,13 +20,8 @@ function layoutOverlays() {
   // position as a percentage of the height, for assistive tech
   $("handle1").setAttribute("aria-valuenow", Math.round(b1 * 100));
   $("handle2").setAttribute("aria-valuenow", Math.round(b2 * 100));
-  // one info button near the top-right of each region, always kept clear of
-  // the transport bar even when the Rule 30 band is dragged very short
-  const btnH = $("info2").offsetHeight || 44;
-  const maxTop = $("controls").getBoundingClientRect().top - btnH - 8;
-  $("info0").style.top = "12px";
-  $("info1").style.top = `${b1 * h + 10}px`;
-  $("info2").style.top = `${Math.min(b2 * h + 10, maxTop)}px`;
+  $("info1").style.top = `${b1 * h + 12}px`;
+  $("info2").style.top = `${Math.min(b2 * h + 12, h - $("info2").offsetHeight - 4)}px`;
 }
 
 function setPlayIcon() {
@@ -41,8 +36,9 @@ function setPlayIcon() {
 // The tokens for each theme live in style.css under [data-theme="…"]; the
 // inline script in index.html applies the saved choice before first paint.
 
-const DEFAULT_THEME = "original"; // keep in step with the inline script in index.html
+const DEFAULT_THEME = "aurora"; // keep in step with the inline script in index.html
 const THEMES = [
+  { id: "aurora", label: "Aurora" },
   { id: "original", label: "Original" },
   { id: "system", label: "Match system" },
   { id: "graph", label: "Graph paper" },
@@ -52,7 +48,6 @@ const THEMES = [
 ];
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 let themePref = DEFAULT_THEME;
-let wasmReady = false;
 
 function resolveTheme(pref) {
   if (pref !== "system") return pref;
@@ -70,7 +65,7 @@ function gliderSwatch(themeId) {
 
 // Read the canvas tokens off <html> and hand them to the renderer.
 function applyCanvasPalette() {
-  if (!wasmReady) return;
+  if (!wasm) return;
   const css = getComputedStyle(document.documentElement);
   const rgb = (name) => {
     const hex = css.getPropertyValue(name).trim().replace("#", "");
@@ -98,7 +93,7 @@ function applyTheme(pref) {
 
   const label = THEMES.find((t) => t.id === themePref).label;
   const btn = $("theme-btn");
-  btn.replaceChildren(gliderSwatch(id), el("span", "theme-label", "theme"));
+  btn.replaceChildren(gliderSwatch(id), el("span", "theme-label", "Theme"));
   btn.setAttribute("aria-label", `Colour theme: ${label}`);
   for (const b of $("theme-menu").children) {
     b.setAttribute("aria-pressed", String(b.dataset.pref === themePref));
@@ -657,9 +652,19 @@ function setupCamera() {
   };
   inp.ty.addEventListener("input", onSlider);
   inp.fov.addEventListener("input", onSlider);
-  $("cam-head").addEventListener("click", () => {
-    const collapsed = $("cam-panel").classList.toggle("collapsed");
-    $("cam-head").setAttribute("aria-expanded", String(!collapsed));
+  const showCamera = (open) => {
+    $("cam-panel").classList.toggle("collapsed", !open);
+    $("cam-head").setAttribute("aria-expanded", String(open));
+  };
+  $("cam-head").addEventListener("click", () => showCamera($("cam-panel").classList.contains("collapsed")));
+  document.addEventListener("pointerdown", (e) => {
+    if (!$("cam-panel").contains(e.target) && e.target !== $("ca-canvas")) showCamera(false);
+  });
+  $("cam-panel").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      showCamera(false);
+      $("cam-head").focus();
+    }
   });
   $("cam-reset").addEventListener("click", () => setAll(wasm.camera_defaults()));
 
@@ -757,14 +762,14 @@ const SOFTWARE_RE = /swiftshader|llvmpipe|lavapipe|software|microsoft basic|basi
 
 // Probe the adapter the renderer will get, so we can warn before booting.
 // Mirrors the options used by the Rust side (high-performance, no forced fallback).
-// Returns { ok, software, info, detail }.
+// Returns { ok, software, info }.
 async function inspectAdapter() {
-  if (!navigator.gpu) return { ok: false };
   let adapter;
   try {
+    if (!navigator.gpu) return { ok: false };
     adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  } catch (e) {
-    return { ok: false, detail: e };
+  } catch {
+    return { ok: false };
   }
   if (!adapter) return { ok: false };
 
@@ -778,43 +783,73 @@ async function inspectAdapter() {
     ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ").trim()
     : "";
 
-  const software = adapter.isFallbackAdapter === true || SOFTWARE_RE.test(blob);
+  const software = adapter.isFallbackAdapter === true || info?.isFallbackAdapter === true || SOFTWARE_RE.test(blob);
   return { ok: true, software, info: blob };
+}
+
+async function warnSoftware(info) {
+  if (info) $("warn-info").textContent = `Renderer: ${info}`;
+  $("loading").classList.add("hidden");
+  const fallback = new URL(location.href);
+  fallback.searchParams.set("renderer", "webgl2");
+  $("warn-webgl").href = fallback.href;
+  $("warn-software").classList.remove("hidden");
+  $("warn-proceed").focus();
+  await new Promise(resolve => $("warn-proceed").addEventListener("click", resolve, { once: true }));
+  $("warn-software").classList.add("hidden");
+  $("loading").classList.remove("hidden");
+}
+
+async function startRenderer(renderer) {
+  const webgl = renderer === "webgl2";
+  const canvas = $("ca-canvas");
+  // Match wgpu's context options. Reuse this context and avoid downloading
+  // the fallback module at all if the browser can't create one.
+  if (webgl && !canvas.getContext("webgl2", { antialias: false })) {
+    throw new Error("This browser could not create a WebGL 2 context.");
+  }
+  const api = webgl
+    ? await import("./pkg/webgl2/cascade_ca.js")
+    : await import("./pkg/cascade_ca.js");
+  await api.default();
+  await api.start(canvas.id, window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+  canvas.dataset.renderer = renderer;
+  $("renderer-name").textContent = webgl ? "WebGL 2" : "WebGPU";
+  return api;
+}
+
+async function selectRenderer() {
+  if (new URLSearchParams(location.search).get("renderer") === "webgl2") {
+    return startRenderer("webgl2");
+  }
+  const status = await inspectAdapter();
+  if (!status.ok) return startRenderer("webgl2");
+  if (status.software) await warnSoftware(status.info);
+  try {
+    return await startRenderer("webgpu");
+  } catch (error) {
+    console.warn("WebGPU startup failed. Trying WebGL 2.", error);
+    // A WebGPU canvas cannot change context type. Replace it before
+    // attaching any of the gesture handlers.
+    const canvas = $("ca-canvas");
+    canvas.replaceWith(canvas.cloneNode(false));
+    return startRenderer("webgl2");
+  }
 }
 
 async function main() {
   setupThemes();
-  const status = await inspectAdapter();
-  if (!status.ok) {
-    showError(status.detail);
-    return;
-  }
-  if (status.software) {
-    if (status.info) $("warn-info").textContent = `Renderer: ${status.info}`;
-    $("loading").classList.add("hidden");
-    $("warn-software").classList.remove("hidden");
-    $("warn-proceed").focus();
-    $("warn-proceed").addEventListener("click", () => {
-      $("warn-software").classList.add("hidden");
-      boot();
-    }, { once: true });
-    return;
-  }
-  await boot();
-}
-
-// Initialise the wasm module and wire up the full UI. Called either directly
-// (hardware GPU) or after the user clicks "Proceed anyway" on the software warning.
-async function boot() {
-  await init();
   try {
-    await wasm.start("ca-canvas", window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
-  } catch (e) {
-    console.error(e);
-    showError(e);
+    wasm = await selectRenderer();
+  } catch (error) {
+    showError(error);
     return;
   }
-  wasmReady = true;
+  $("ca-canvas").addEventListener("webglcontextlost", () => {
+    if (!wasm.is_paused()) wasm.toggle_pause();
+    if ($("modal").open) $("modal").close();
+    showError("The WebGL 2 context was lost. Reload the page to restart the simulation.");
+  });
   applyCanvasPalette();
   $("loading").classList.add("hidden");
 
@@ -827,8 +862,10 @@ async function boot() {
     sel.appendChild(opt);
   }
   sel.value = wasm.current_preset();
+  $("rule-name").textContent = sel.selectedOptions[0].textContent;
   sel.addEventListener("change", () => {
     wasm.set_preset(Number(sel.value));
+    $("rule-name").textContent = sel.selectedOptions[0].textContent;
     sel.blur(); // keep Space for pause, not the select
   });
 
@@ -847,6 +884,7 @@ async function boot() {
     const label = `${tps} tick${tps === 1 ? "" : "s"} per second`;
     speed.setAttribute("aria-valuetext", label);
     speed.title = label;
+    $("speed-value").textContent = `${tps} t/s`;
   };
   speed.addEventListener("input", applySpeed);
   applySpeed();
