@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, jellyfin]
+    runs-on: [self-hosted, quasar]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
