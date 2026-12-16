@@ -16,7 +16,7 @@ Start with a single cell switched on. Forty ticks later, you get this.
 
 <forty steps>
 
-Look at the neat little triangles down the left. Now try following the column straight down the middle.
+The pyramid is perfectly well-behaved down the left edge. Yet the column straight down the middle seems to defy all reason.
 
 ## Laplace's demon
 
