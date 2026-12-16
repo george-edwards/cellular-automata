@@ -22,14 +22,12 @@ Look at the neat little triangles down the left. Now try following the column st
 
 <laplace>
 
-In 1814, Pierre-Simon Laplace imagined an intellect that knew the exact state of the universe and all the laws of physics. Given enough calculating power, it could foresee the entire future.
+In 1814, Pierre-Simon Laplace imagined an intellect that knew the exact position and momentum of every particle in the universe. Give it every law of physics and enough cleverness, he argued, and it could predict the entire future.
 
-Let's give it a considerably smaller universe.
+Today, it's called Laplace's demon.
 
-One infinite row. One cell switched on. Rule 30.
+Well, here we are with a considerably smaller universe. And all its laws fit in the diagram above. And ‘in the beginning’, there is but one particle (one cell) switched on. So, a trillion generations from now, will that same cell be on or off?
 
-A trillion ticks from now, will that cell be on or off?
+Laplace's demon has no way of predicting the answer. The only way to find out is to [run the universe](https://rule30prize.org/).
 
-We can work it out a row at a time. [How much of that work can we skip?](https://rule30prize.org/)
-
-**Determinism guarantees an answer. It doesn't guarantee a shortcut.**
+**Unbeknownst to Laplace, a completely deterministic universe won't allow any intellect, no matter how omniscient, to know ahead of time what will be determined.**
