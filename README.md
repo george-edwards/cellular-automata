@@ -75,7 +75,8 @@ include undo history and exclude drawing.
 
 Both builds share the simulation, UI and WGSL shaders. The WebGPU module
 lives in `web/pkg/` and the WebGL 2 module in `web/pkg/webgl2/`. Deploy the
-whole `web/` directory. The WASM files are about 94 KB and 983 KB respectively
+whole `web/` directory; `./deploy-george.sh` pulls `main`, builds and copies it
+to automata.george.it.csiro.au if that commit isn't there yet. The WASM files are about 94 KB and 983 KB respectively
 with gzip enabled.
 
 The page probes WebGPU before importing a module. If the browser lacks
